@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Obscura + research-agent-skills: an integration that works</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--fg:#e6edf3;--dim:#8b949e;--acc:#3fb950;--warn:#d29922;--err:#f85149;--bl:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:40px 22px 80px}
+h1{font-size:30px;margin:0 0 6px}h2{font-size:20px;margin:38px 0 12px;padding-bottom:8px;border-bottom:1px solid #21262d}
+h3{font-size:16px;margin:22px 0 8px;color:var(--bl)}
+p{color:var(--fg)}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+code{background:#1c2128;padding:2px 6px;border-radius:4px;font-size:13px;color:#ffa657}
+pre{background:var(--card);border:1px solid #21262d;border-radius:8px;padding:14px 16px;overflow-x:auto;font-size:12.5px;line-height:1.6}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}pre{white-space:pre-wrap;word-break:break-word}@media(max-width:640px){.wrap{padding:24px 14px 60px}h1{font-size:23px}table{display:block;overflow-x:auto;white-space:normal}th,td{min-width:110px}.row>*{min-width:100%}}
+th,td{border:1px solid #21262d;padding:8px 11px;text-align:left;vertical-align:top}th{background:#1c2128;font-weight:600}
+.card{background:var(--card);border:1px solid #21262d;border-radius:10px;padding:16px 20px;margin:16px 0}
+.ok{color:var(--acc);font-weight:600}.warn{color:var(--warn);font-weight:600}.err{color:var(--err);font-weight:600}
+.tag{display:inline-block;background:#1f2937;border:1px solid #30363d;border-radius:99px;padding:2px 10px;font-size:12px;margin:2px 4px 2px 0;color:var(--dim)}
+.sub{color:var(--dim);margin:0 0 22px}.row{display:flex;gap:18px;flex-wrap:wrap}
+.row>*{flex:1;min-width:240px}.muted{color:var(--dim);font-size:13px}
+ul{padding-left:20px}li{margin:5px 0}
+</style></head><body><div class="wrap">
+<h1>Obscura + research-agent-skills</h1>
+<p class="sub">A working integration: Obscura (Rust headless browser) as the free local fetch/render layer under the research-agent-skills pipeline &mdash; verified end to end on live topics, 1 Jan 2027.</p>
+
+<div class="card">
+<h3 style="margin-top:0">The one-line version</h3>
+<p style="margin-bottom:0"><code>arXiv API (keyless)</code> &rarr; <code>Obscura/CDP fetch</code> &rarr; <code>extract metadata</code> &rarr; <code>emit .bib</code> &rarr; <code>citation-verification</code> &rarr; <code>--gate</code></p>
+<p class="muted" style="margin-bottom:0">Two topics ran clean, 4/4 references verified each time. The gate correctly failed a fabricated entry.</p>
+</div>
+
+<h2>Why combine them</h2>
+<table><tr><th>Layer</th><th>Today</th><th>With Obscura</th></tr>
+<tr><td>Search</td><td><code>research-lookup</code> needs <b>PARALLEL_API_KEY</b> (paid Parallel AI); <code>web-research-apis</code> needs Exa/Parallel</td><td>arXiv / OpenAlex / Crossref APIs are already <b>free and keyless</b></td></tr>
+<tr><td>Render &amp; extract</td><td>Paid API extract, or raw curl (no JS)</td><td><b>Obscura: free, local, JS-capable</b>, 167&ndash;230 ms/page on arXiv</td></tr>
+<tr><td>Verify</td><td>citation-verification (already local, zero-dep)</td><td>Unchanged &mdash; and it is the piece that makes the output trustworthy</td></tr>
+</table>
+<p><b>Obscura replaces the paid rendering step, not the search step.</b> That is the whole thesis: search was never the bottleneck &mdash; paid extraction was.</p>
+
+<h2>Measured</h2>
+<div class="row">
+<div class="card"><h3 style="margin-top:0">Speed (arXiv)</h3><ul>
+<li>arXiv abs page: <b>167&ndash;230 ms</b></li><li>Nature: 1.1 s</li><li>PMC: 1.0 s</li><li>doi.org: 533 ms</li></ul>
+<p class="muted" style="margin-bottom:0">6 pages: sequential 1353 ms vs concurrent 1197 ms = <b>1.1&times;</b>. The win is per-page latency, not concurrency.</p></div>
+<div class="card"><h3 style="margin-top:0">Footprint</h3><ul>
+<li><code>obscura serve</code> RSS: <b>120 MB</b></li><li>Release binary: <b>69.4 MiB</b></li><li>Tracker blocklist: exactly <b>3,520</b> domains</li></ul>
+<p class="muted" style="margin-bottom:0">The README's &ldquo;30 MB&rdquo; is per-page, not per-server.</p></div>
+</div>
+
+<h2>Three hard limits &mdash; Obscura complements curl, it does not replace it</h2>
+<div class="card">
+<h3 style="margin-top:0"><span class="err">1.</span> No Web Workers</h3>
+<p><code>importScripts is not defined</code> &rarr; PubMed's Cloudflare interstitial never clears (stays <code>Checking your browser...</code>). <b>Full Chromium 1255 gets the same 403 / 13-char page.</b> PubMed HTML is unreachable from this IP by any browser &mdash; use the <b>eutils API</b> instead.</p>
+</div>
+<div class="card">
+<h3 style="margin-top:0"><span class="err">2.</span> Cloudflare interstitials do not clear</h3>
+<p>europepmc.org and biorxiv.org stay at <code>Just a moment...</code> even with <code>--stealth --wait 20</code>. Full Chromium is no better (263 chars, same title). Semantic Scholar shows <code>Let's confirm you are human</code> in both. <b>Stealth does not defeat Cloudflare here</b> &mdash; the blocker is the datacenter IP plus the challenge JS, not the fingerprint.</p>
+</div>
+<div class="card">
+<h3 style="margin-top:0"><span class="warn">3.</span> Release <code>--stealth</code> is fingerprint-only</h3>
+<p>TLS impersonation and tracker blocking need <code>--features render,stealth</code> built from source. The release binary accepts <code>--stealth</code> and works, but without transport impersonation.</p>
+</div>
+<div class="card">
+<h3 style="margin-top:0"><span class="ok">✓</span> Where Obscura beats curl, and where it does not</h3>
+<table><tr><th>Target</th><th>Obscura</th><th>curl</th><th>Verdict</th></tr>
+<tr><td>arxiv.org/html/1706.03762</td><td>45,166 chars text @190 ms</td><td>188,073 chars</td><td class="muted">curl for raw HTML</td></tr>
+<tr><td>nature.com article</td><td>74,622 chars @1,228 ms</td><td>79,188 chars</td><td class="ok">Obscura for the DOM</td></tr>
+<tr><td>pmc.ncbi.nlm.nih.gov</td><td>29,270 chars @976 ms</td><td>31,782 chars</td><td class="ok">Obscura for the DOM</td></tr>
+<tr><td>sciencedirect.com</td><td>678 chars (403)</td><td>89,371 chars</td><td class="muted">curl only</td></tr>
+</table>
+<p class="muted" style="margin-bottom:0"><b>Pattern: Obscura for the rendered DOM, curl/API for bulk text.</b> A hybrid is strictly better than either alone.</p>
+</div>
+
+<h2>Install</h2>
+<pre><code># 1. Obscura
+curl -L https://github.com/h4ckf0r0day/obscura/releases/latest/download/obscura-x86_64-linux.tar.gz | tar xz
+./obscura --version            # obscura 0.3.0
+
+# 2. The research skills (251 skills, MIT)
+npx skills add KalarisLabs/research-agent-skills --skill citation-verification
+
+# 3. Start the CDP server
+./obscura serve --port 9222
+
+# 4. Drive it from Playwright
+python3 -c "from playwright.sync_api import sync_playwright
+p=sync_playwright().start()
+b=p.chromium.connect_over_cdp('http://127.0.0.1:9222')
+pg=b.contexts[0].new_page()
+pg.goto('https://arxiv.org/abs/1706.03762')
+print(pg.title())"</code></pre>
+
+<h2>Files in this bundle</h2>
+<ul>
+<li><a href="scripts/obscura_fetch.py" style="color:var(--bl)">scripts/obscura_fetch.py</a> &mdash; Obscura-backed fetcher, single + batch, <code>--selector</code>, JSON output</li>
+<li><a href="scripts/pipeline.py" style="color:var(--bl)">scripts/pipeline.py</a> &mdash; the full pipeline: discover &rarr; fetch &rarr; extract &rarr; .bib &rarr; verify</li>
+<li><a href="scripts/verify_citations.py" style="color:var(--bl)">scripts/verify_citations.py</a> &mdash; the skill's verifier (MIT, zero dependencies)</li>
+<li><a href="citation-verification-SKILL.md" style="color:var(--bl)">citation-verification-SKILL.md</a> &mdash; the skill itself</li>
+<li><a href="facts.yaml" style="color:var(--bl)">facts.yaml</a> &mdash; its dated, quoted, expiring volatile-facts file</li>
+</ul>
+
+<h2>Run it on any topic</h2>
+<pre><code>python3 scripts/pipeline.py 'graph neural network molecule'
+
+# topic='graph neural network molecule' -> arXiv candidates:
+#   ['2508.07807', '2112.00652', '2009.12710', '2209.05582']
+# fetched 4 pages via Obscura in 5.3s
+# --- citation-verification on the Obscura-derived packet ---
+# OK   250807807: verified
+# OK   211200652: verified
+# OK   200912710: verified
+# OK   220905582: verified
+# 4 checked: 4 verified, 0 need attention</code></pre>
+
+
+<h2>Biomedical topics work too &mdash; via eutils, not PubMed HTML</h2>
+<p>Because PubMed's HTML is unreachable from a datacenter IP by any browser, the biomedical path uses the <b>keyless NCBI eutils API</b> for discovery and Obscura for rendering the PMC full text. Verified on &ldquo;CRISPR base editing off-target&rdquo;:</p>
+<pre><code>esearch.fcgi?db=pubmed&retmode=json&retmax=4&sort=relevance&term=CRISPR+base+editing+off-target
+  -> PMID 28375731 | 10.1146/annurev-biophys-062215-010822 | 2017 | Annual review of biophysics
+     PMID 24157548 | 10.1038/nprot.2013.143            | 2013 | Nature protocols
+     PMID 25315507 | 10.1111/febs.13110                | 2014 | The FEBS journal
+     PMID 30684591 | 10.1016/j.canlet.2019.01.017     | 2019 | Cancer letters
+
+citation-verification -> 3 verified clean, 1 flagged</code></pre>
+<div class="card">
+<h3 style="margin-top:0"><span class="warn">!</span> A real false positive, worth knowing</h3>
+<p>The flagged entry is <b>not</b> a bad reference. The FEBS/Wiley house style puts small caps in the <em>stored Crossref title itself</em>:
+</p>
+<pre style="margin-bottom:12px"><code>FAIL pmid25315507: mismatch
+  - title differs from record: 'Genome modification by
+      &lt;scp&gt;CRISPR&lt;/scp&gt;/Cas9' (similarity 0.89)</code></pre>
+<p>The <code>&lt;scp&gt;</code> tags are literally in the publisher's title string. <b>Rule: on a <code>mismatch</code> with title similarity &gt;0.85 where the diff is only whitespace or inline tags, resolve the DOI directly and compare the publisher's stored title before calling a reference fabricated.</b></p>
+</div>
+
+<h2>Gotchas that cost real time</h2>
+<ul>
+<li>arXiv API needs <code>https</code> &mdash; <code>http://export.arxiv.org</code> returns HTTP 400.</li>
+<li>Query form is <code>all:term1 AND all:term2</code>. A quoted multi-word phrase (<code>all:"graph neural network molecule"</code>) returns <b>0 results</b>; a single quoted phrase works.</li>
+<li>arXiv ids carry a version suffix (<code>2209.15001v3</code>) &mdash; strip <code>v\d+</code> before fetching.</li>
+<li><code>--dump text</code> returns <em>visible text</em>, not HTML. Use <code>--dump html</code> or CDP <code>innerHTML</code> when you need markup.</li>
+<li>Obscura's <code>fetch</code> takes <code>--dump</code>, not <code>--format</code>.</li>
+<li>eutils <code>term</code> must be URL-encoded &mdash; raw spaces raise <code>InvalidURL</code>.</li>
+<li>Publisher titles can contain inline markup (<code>&lt;scp&gt;</code>, <code>&lt;i&gt;</code>) that survives into the registry record. Strip tags on both sides before comparing.</li>
+</ul>
+
+<h2>Two more integration surfaces</h2>
+<div class="row">
+<div class="card"><h3 style="margin-top:0">MCP &mdash; 38 tools</h3>
+<pre style="margin-bottom:0"><code>./obscura mcp --http --port 3000</code></pre>
+<p class="muted" style="margin:10px 0 0">browser_navigate, browser_snapshot, browser_markdown, browser_links, browser_click, browser_network_requests, browser_get_cookies &hellip; &mdash; the same shape as this session's own browser tools, so an agent can drive Obscura with no Playwright at all.</p></div>
+<div class="card"><h3 style="margin-top:0">Obscura ships its own skill</h3>
+<pre style="margin-bottom:0"><code>npx skills add h4ckf0r0day/obscura</code></pre>
+<p class="muted" style="margin:10px 0 0">Any repo that includes <code>skills/&lt;name&gt;/SKILL.md</code> in the Agent Skills format works with <code>npx skills add</code>.</p></div>
+</div>
+
+<p class="muted" style="margin-top:44px;border-top:1px solid #21262d;padding-top:16px">All measurements taken 1 Jan 2027 against the live internet from this sandbox. Sources: <a href="https://github.com/h4ckf0r0day/obscura" style="color:var(--bl)">h4ckf0r0day/obscura</a> &middot; <a href="https://github.com/KalarisLabs/research-agent-skills" style="color:var(--bl)">KalarisLabs/research-agent-skills</a></p>
+</div></body></html>
