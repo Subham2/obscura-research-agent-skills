@@ -8,6 +8,10 @@ the scripts, the measurements, and the limits that matter.
 
 ---
 
+**[Open the styled report page](https://htmlpreview.github.io/?https://raw.githubusercontent.com/Subham2/obscura-research-agent-skills/HEAD/index.html)** · **[Download the bundle (ZIP)](https://github.com/Subham2/obscura-research-agent-skills/archive/refs/heads/main.zip)** · **[Source](https://github.com/Subham2/obscura-research-agent-skills)**
+
+The styled report is this page rendered; the ZIP is the whole bundle (scripts + skill + facts file).
+
 ## The one-line version
 
 ```
